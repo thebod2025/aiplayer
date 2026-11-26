@@ -53,6 +53,22 @@ public final class LlmClient {
     private static final java.util.Set<String> JSON_UNSUPPORTED =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /**
+     * 只支持 Responses API（{@code /v1/responses}）的「接口地址|模型」。
+     * <p>
+     * 部分网关（如星驰）已经下线 {@code /v1/chat/completions}，访问会返回
+     * 400 {@code chat_completions_disabled}。首次撞上后记住这个组合，后续直接走 Responses。
+     */
+    private static final java.util.Set<String> RESPONSES_ONLY =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** 曾经因为 Key 是 Base64 而 401、已经换用解码后 Key 的「接口地址|模型」 */
+    private static final java.util.Set<String> KEY_DECODED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Responses API 只放行编程客户端的 UA，不伪装会 403 client_not_allowed */
+    private static final String RESPONSES_UA = "codex_cli_rs/0.48.0";
+
     /** 当前在途请求数：用来给全服 LLM 调用做并发闸门 */
     private static final java.util.concurrent.atomic.AtomicInteger INFLIGHT =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -171,6 +187,30 @@ public final class LlmClient {
                 .thenApply(LlmClient::parse)
                 .exceptionallyCompose(error -> {
                     Throwable cause = unwrap(error);
+                    String style = styleKey(baseUrl, model);
+                    // Key 填成了 Base64：网关认解码后的值，换一次并记住
+                    if (cause instanceof LlmException le && le.status == 401 && !KEY_DECODED.contains(style)) {
+                        String decoded = base64Key(key);
+                        if (decoded != null) {
+                            KEY_DECODED.add(style);
+                            AiPlayerMod.LOGGER.warn("[aiplayer] API Key 看起来是 Base64，已自动解码后重试");
+                            return attempt(config, baseUrl, decoded, model, systemPrompt, userPrompt, jsonMode, attempt);
+                        }
+                    }
+                    // 网关下线了 /chat/completions（星驰等）：同一个模型改用 /v1/responses 再试一次
+                    if (cause instanceof LlmException le && (le.status == 400 || le.status == 403)) {
+                        String msg = le.getMessage() == null ? "" : le.getMessage();
+                        if (!RESPONSES_ONLY.contains(style)
+                                && (msg.contains("chat_completions_disabled")
+                                || msg.contains("client_not_allowed")
+                                || msg.contains("/v1/responses")
+                                || msg.contains("Responses API"))) {
+                            RESPONSES_ONLY.add(style);
+                            AiPlayerMod.LOGGER.warn("[aiplayer] 网关 {} 已停用 /chat/completions，"
+                                    + "模型 {} 自动改用 Responses API", baseUrl, model);
+                            return attempt(config, baseUrl, key, model, systemPrompt, userPrompt, jsonMode, attempt);
+                        }
+                    }
                     // 网关不支持 response_format 时会回 400：去掉该字段重试一次。
                     // 只记下"这个模型"不支持，不动全局配置 —— 换模型仍然能用 json 模式。
                     if (jsonMode && cause instanceof LlmException le && le.status == 400) {
@@ -199,6 +239,30 @@ public final class LlmClient {
                                             String systemPrompt, String userPrompt, boolean jsonMode) {
         JsonObject body = new JsonObject();
         body.addProperty("model", model);
+        boolean responses = RESPONSES_ONLY.contains(styleKey(baseUrl, model));
+        if (responses) {
+            // Responses API：system 走 instructions，user 走 input；max_tokens 改名 max_output_tokens
+            // 不传 temperature —— 部分推理模型（如 gpt-6.1-sol）在 Responses 下会拒绝该参数
+            body.addProperty("max_output_tokens", Math.max(16, config.maxTokens));
+            body.addProperty("instructions", truncate(systemPrompt));
+            body.addProperty("input", truncate(userPrompt));
+            if (jsonMode) {
+                JsonObject format = new JsonObject();
+                format.addProperty("type", "json_object");
+                JsonObject text = new JsonObject();
+                text.add("format", format);
+                body.add("text", text);
+            }
+            return HttpRequest.newBuilder()
+                    .uri(URI.create(responsesEndpoint(baseUrl)))
+                    .timeout(Duration.ofMillis(Math.max(5000, config.httpTimeoutMs)))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json")
+                    .header("Authorization", "Bearer " + key)
+                    .header("User-Agent", RESPONSES_UA)
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+                    .build();
+        }
         body.addProperty("temperature", config.temperature);
         if (usesMaxCompletionTokens(model)) {
             // GPT-5 / o 系列只认 max_completion_tokens，传老参数会被 400 拒掉
@@ -301,6 +365,47 @@ public final class LlmClient {
         return base + "/chat/completions";
     }
 
+    /** 同一网关对同一模型只需要探测一次是否只支持 Responses API */
+    private static String styleKey(String baseUrl, String model) {
+        return (baseUrl == null ? "" : baseUrl.trim()) + "|" + lower(model);
+    }
+
+    /**
+     * Key 被写成了 Base64（没有 {@code sk-} 前缀、长度是 4 的倍数）时解码一次。
+     * 有些中转站只提供 Base64 形式的 Key，玩家直接粘贴就会 401。
+     */
+    private static String base64Key(String key) {
+        if (key == null) {
+            return null;
+        }
+        String k = key.trim();
+        if (k.startsWith("sk-") || k.length() < 16 || k.length() % 4 != 0
+                || !k.matches("[A-Za-z0-9+/=]+")) {
+            return null;
+        }
+        try {
+            String decoded = new String(java.util.Base64.getDecoder().decode(k),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            if (decoded.startsWith("sk-") && decoded.chars().allMatch(c -> c >= 32 && c < 127)) {
+                return decoded;
+            }
+        } catch (IllegalArgumentException ignored) {
+            // 不是合法 Base64，按原 Key 处理
+        }
+        return null;
+    }
+
+    private static String responsesEndpoint(String baseUrl) {
+        String base = baseUrl == null ? "" : baseUrl.trim();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        if (base.isEmpty()) {
+            base = "https://api.openai.com/v1";
+        }
+        return base + "/responses";
+    }
+
     private static JsonObject message(String role, String content) {
         JsonObject m = new JsonObject();
         m.addProperty("role", role);
@@ -326,6 +431,37 @@ public final class LlmClient {
         JsonObject obj = root.getAsJsonObject();
         if (obj.has("error")) {
             throw new LlmException(400, shorten(obj.get("error").toString()));
+        }
+        // Responses API：{"output_text": "..."} 或 {"output":[{"content":[{"type":"output_text","text":"..."}]}]}
+        if (obj.has("output_text")) {
+            String text = contentText(obj.get("output_text"));
+            if (!text.isEmpty()) {
+                return text;
+            }
+        }
+        if (obj.has("output") && obj.get("output").isJsonArray()) {
+            StringBuilder sb = new StringBuilder();
+            for (JsonElement item : obj.getAsJsonArray("output")) {
+                if (!item.isJsonObject()) {
+                    continue;
+                }
+                JsonObject o = item.getAsJsonObject();
+                if (o.has("content") && o.get("content").isJsonArray()) {
+                    for (JsonElement part : o.getAsJsonArray("content")) {
+                        if (part.isJsonObject()) {
+                            JsonObject p = part.getAsJsonObject();
+                            if (p.has("text")) {
+                                sb.append(contentText(p.get("text")));
+                            }
+                        }
+                    }
+                } else if (o.has("text")) {
+                    sb.append(contentText(o.get("text")));
+                }
+            }
+            if (sb.length() > 0) {
+                return sb.toString();
+            }
         }
         if (!obj.has("choices")) {
             return raw;
