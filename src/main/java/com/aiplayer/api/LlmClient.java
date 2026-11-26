@@ -355,14 +355,29 @@ public final class LlmClient {
     }
 
     private static String endpoint(String baseUrl) {
+        return normalizeBase(baseUrl) + "/chat/completions";
+    }
+
+    /**
+     * 容错：玩家可能把完整接口地址粘贴进「接口地址」（如
+     * {@code https://api.xingchiapi.com/v1/responses}），直接拼接会得到
+     * {@code /responses/chat/completions} 这种 404 地址。
+     */
+    private static String normalizeBase(String baseUrl) {
         String base = baseUrl == null ? "" : baseUrl.trim();
         while (base.endsWith("/")) {
             base = base.substring(0, base.length() - 1);
         }
+        for (String suffix : new String[]{"/chat/completions", "/responses", "/completions"}) {
+            if (base.endsWith(suffix)) {
+                base = base.substring(0, base.length() - suffix.length());
+                break;
+            }
+        }
         if (base.isEmpty()) {
             base = "https://api.openai.com/v1";
         }
-        return base + "/chat/completions";
+        return base;
     }
 
     /** 同一网关对同一模型只需要探测一次是否只支持 Responses API */
@@ -396,14 +411,7 @@ public final class LlmClient {
     }
 
     private static String responsesEndpoint(String baseUrl) {
-        String base = baseUrl == null ? "" : baseUrl.trim();
-        while (base.endsWith("/")) {
-            base = base.substring(0, base.length() - 1);
-        }
-        if (base.isEmpty()) {
-            base = "https://api.openai.com/v1";
-        }
-        return base + "/responses";
+        return normalizeBase(baseUrl) + "/responses";
     }
 
     private static JsonObject message(String role, String content) {
