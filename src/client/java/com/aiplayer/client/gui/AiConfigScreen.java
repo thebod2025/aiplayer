@@ -1586,6 +1586,9 @@ public class AiConfigScreen extends Screen {
                                 && error.getCause() != null ? error.getCause() : error;
                         String msg = cause.getMessage() == null
                                 ? cause.getClass().getSimpleName() : cause.getMessage();
+                        if (msg.isBlank() || "null".equals(msg)) {
+                            msg = cause.getClass().getSimpleName();
+                        }
                         // 按钮宽度有限：只留最关键的一段（HTTP 402 / 401 / 地址不合法 之类）
                         if (msg.length() > 24) {
                             msg = msg.substring(0, 24) + "…";
@@ -1635,6 +1638,9 @@ public class AiConfigScreen extends Screen {
                                 && error.getCause() != null ? error.getCause() : error;
                         String msg = cause.getMessage() == null
                                 ? cause.getClass().getSimpleName() : cause.getMessage();
+                        if (msg.isBlank() || "null".equals(msg)) {
+                            msg = cause.getClass().getSimpleName();
+                        }
                         if (msg.length() > 24) {
                             msg = msg.substring(0, 24) + "…";
                         }

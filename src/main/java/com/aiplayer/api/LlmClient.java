@@ -437,8 +437,13 @@ public final class LlmClient {
             return raw;
         }
         JsonObject obj = root.getAsJsonObject();
-        if (obj.has("error")) {
-            throw new LlmException(400, shorten(obj.get("error").toString()));
+        // Responses API 的对象里固定带 "error": null（表示没有错误），不能当成错误抛出去
+        if (obj.has("error") && !obj.get("error").isJsonNull()) {
+            JsonElement err = obj.get("error");
+            boolean empty = err.isJsonObject() && err.getAsJsonObject().size() == 0;
+            if (!empty) {
+                throw new LlmException(400, shorten(err.toString()));
+            }
         }
         // Responses API：{"output_text": "..."} 或 {"output":[{"content":[{"type":"output_text","text":"..."}]}]}
         if (obj.has("output_text")) {
