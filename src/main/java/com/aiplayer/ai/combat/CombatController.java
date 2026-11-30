@@ -7,6 +7,10 @@ import com.aiplayer.entity.AiPlayer;
 import com.aiplayer.util.InventoryLock;
 import com.aiplayer.util.InvUtil;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
@@ -14,6 +18,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -32,7 +37,7 @@ public class CombatController {
     /** 超过这个距离就交回寻路去追 */
     public static final double ENGAGE_RANGE = 8.0D;
     /** 想贴到的距离（默认；坦克 / 辅助角色会在此基础上调整，见 {@link #idealRange()}） */
-    private static final double IDEAL_RANGE = 2.6D;
+    private static final double IDEAL_RANGE = 3.6D;
 
     /**
      * 按档案里的团队角色微调交战距离（1.5.1 行为）：
@@ -62,9 +67,9 @@ public class CombatController {
 
     static {
         WEAPON_SCORE.put(Items.NETHERITE_SWORD, 100);
-        WEAPON_SCORE.put(Items.DIAMOND_SWORD, 92);
+        WEAPON_SCORE.put(Items.DIAMOND_SWORD, 81);
         WEAPON_SCORE.put(Items.MACE, 90);
-        WEAPON_SCORE.put(Items.TRIDENT, 88);
+        WEAPON_SCORE.put(Items.TRIDENT, 1);
         WEAPON_SCORE.put(Items.NETHERITE_AXE, 85);
         WEAPON_SCORE.put(Items.NETHERITE_SPEAR, 84);
         WEAPON_SCORE.put(Items.DIAMOND_SPEAR, 78);
@@ -102,6 +107,12 @@ public class CombatController {
     private int weaponCheckTicks;
     /** 追击珍珠冷却 */
     private int chasePearlCooldown;
+    /** 喷溅药水冷却：扔完隔一会儿再扔，别一次把整组倒光 */
+    private int potionCooldown;
+    /** 连续横移已经持续了多少 tick */
+    private int strafeRunTicks;
+    /** 压上（暂停绕圈、直线逼近）剩余 tick */
+    private int pressTicks;
 
     public CombatController(AiPlayer player) {
         this.player = player;
@@ -151,6 +162,8 @@ public class CombatController {
         this.wTapTicks = 0;
         this.backTicks = 0;
         this.critPendingTicks = 0;
+        this.strafeRunTicks = 0;
+        this.pressTicks = 0;
     }
 
     private int reactionDelay() {
@@ -188,8 +201,16 @@ public class CombatController {
         if (this.chasePearlCooldown > 0) {
             this.chasePearlCooldown--;
         }
+        if (this.potionCooldown > 0) {
+            this.potionCooldown--;
+        }
 
         aimAt(level, dist);
+
+        // ---- 药水：低血给自己补、中距离往对手身上撒 ----
+        if (tryCombatPotion(in, dist)) {
+            return true;
+        }
 
         // ---- 自动选武器：贴到近战距离时切到评分最高的武器 ----
         if (dist <= WEAPON_SWITCH_RANGE && !this.player.isUsingItem() && this.weaponCheckTicks-- <= 0) {
@@ -227,7 +248,7 @@ public class CombatController {
             in.releaseOffhandUse = true;
         }
 
-        // ---- 站位：贴身、绕圈、退开 ----
+        // ---- 站位：贴身、压上、绕圈、退开 ----
         in.forward = false;
         in.backward = false;
         in.left = false;
@@ -241,6 +262,13 @@ public class CombatController {
             this.backTicks--;
             in.backward = true;
             in.sprint = false;
+        } else if (this.pressTicks > 0) {
+            // 压上：暂停绕圈，直线贴上去打一套（两个 AI 对着绕圈永远打不出结果）
+            this.pressTicks--;
+            if (dist > 1.9D) {
+                in.forward = true;
+            }
+            in.sprint = level.id >= 2 && dist > 2.4D;
         } else {
             double ideal = idealRange();
             if (dist > ideal + 0.4D) {
@@ -290,6 +318,16 @@ public class CombatController {
      */
     private void selectBestWeapon() {
         Inventory inv = this.player.getInventory();
+        // 对手举盾：优先换斧子（原版斧头命中会让盾牌失效 5 秒），别一直拿剑砍盾
+        if (this.target instanceof LivingEntity le && le.isBlocking()) {
+            int axe = bestAxeSlot(inv);
+            if (axe >= 0 && inv.getSelectedSlot() != axe) {
+                if (this.player.selectSlot("combat", InventoryLock.PRIO_COMBAT, axe)) {
+                    this.reactionTicks = Math.max(this.reactionTicks, 2);
+                }
+                return;
+            }
+        }
         int best = -1;
         int bestScore = 0;
         for (int i = 0; i < Inventory.SELECTION_SIZE; i++) {
@@ -306,6 +344,108 @@ public class CombatController {
             // 换武器的这一帧不要立刻挥空
             this.reactionTicks = Math.max(this.reactionTicks, 2);
         }
+    }
+
+    /** 快捷栏里评分最高的斧子槽位（破盾用） */
+    private int bestAxeSlot(Inventory inv) {
+        int best = -1;
+        int bestScore = 0;
+        for (int i = 0; i < Inventory.SELECTION_SIZE; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (stack.isEmpty() || !stack.is(ItemTags.AXES)) {
+                continue;
+            }
+            int score = weaponScore(stack);
+            if (score > bestScore) {
+                bestScore = score;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    // ------------------------------------------------------------------
+    // 药水：低血自愈、中距离往对手身上撒喷溅药水
+    // ------------------------------------------------------------------
+
+    /**
+     * @return true 表示这一 tick 的输入已被药水接管（选槽 / 瞄准 / 右键）
+     */
+    private boolean tryCombatPotion(AiInput in, double dist) {
+        if (this.potionCooldown > 0 || this.player.isUsingItem()
+                || this.player.profile() == null || !this.player.profile().throwables) {
+            return false;
+        }
+        // 血量低且对手还没贴脸：往自己脚下砸治疗 / 再生喷溅
+        if (this.player.getHealth() <= 8.0F && dist > 4.0D) {
+            int heal = findSplash(false);
+            if (heal >= 0 && this.player.selectSlot("combat", InventoryLock.PRIO_COMBAT, heal)) {
+                in.pitch = 80.0F;
+                in.useItem = true;
+                this.potionCooldown = 80 + RNG.nextInt(40);
+                return true;
+            }
+        }
+        // 中距离：减速 / 中毒 / 瞬间伤害砸过去（3 格内会溅到自己，不扔）
+        if (dist < 3.2D || dist > 10.0D || !this.player.hasLineOfSight(this.target)
+                || !isAimedAtTarget(in)) {
+            return false;
+        }
+        int slot = findSplash(true);
+        if (slot < 0 || !this.player.selectSlot("combat", InventoryLock.PRIO_COMBAT, slot)) {
+            return false;
+        }
+        // 喷溅药水走抛物线：瞄完再往上抬一点，5 格左右正好在对手脚下炸开
+        in.pitch = Math.max(-60.0F, in.pitch - 10.0F);
+        in.useItem = true;
+        this.potionCooldown = 90 + RNG.nextInt(60);
+        return true;
+    }
+
+    /**
+     * 找喷溅药水所在的快捷栏槽位；在主背包里的会自动换进快捷栏空格。
+     *
+     * @param harmful true 找有害（瞬间伤害 / 中毒 / 减速 / 虚弱），false 找治疗 / 再生
+     */
+    private int findSplash(boolean harmful) {
+        Inventory inv = this.player.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack stack = inv.getItem(i);
+            if (stack.isEmpty() || stack.getItem() != Items.SPLASH_POTION) {
+                continue;
+            }
+            PotionContents contents = stack.get(DataComponents.POTION_CONTENTS);
+            if (contents == null) {
+                continue;
+            }
+            for (MobEffectInstance effect : contents.getAllEffects()) {
+                var type = effect.getEffect();
+                boolean hit = type == MobEffects.INSTANT_DAMAGE || type == MobEffects.POISON
+                        || type == MobEffects.SLOWNESS || type == MobEffects.WEAKNESS;
+                boolean cure = type == MobEffects.INSTANT_HEALTH || type == MobEffects.REGENERATION;
+                if (harmful ? hit : cure) {
+                    return ensureHotbar(i);
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** 把主背包里的药水挪到快捷栏空格；没有空格就放弃（不挤掉武器） */
+    private int ensureHotbar(int slot) {
+        if (slot < Inventory.SELECTION_SIZE) {
+            return slot;
+        }
+        Inventory inv = this.player.getInventory();
+        for (int i = 0; i < Inventory.SELECTION_SIZE; i++) {
+            if (inv.getItem(i).isEmpty()) {
+                ItemStack potion = inv.getItem(slot);
+                inv.setItem(slot, inv.getItem(i));
+                inv.setItem(i, potion);
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static int weaponScore(ItemStack stack) {
@@ -385,6 +525,20 @@ public class CombatController {
 
     /** Strafing：绕着对手走，强度越高越灵活 */
     private void strafe(AiLevel level, AiInput in, double dist) {
+        if (this.strafeDir != 0) {
+            this.strafeRunTicks++;
+        } else {
+            this.strafeRunTicks = 0;
+        }
+        // 连续绕圈超过 1.5 秒：停一下横移，改成直线压上
+        // （两个 AI 都按最优解绕圈时会一直保持距离转圈，谁都打不到谁）
+        if (this.strafeRunTicks > 30) {
+            this.strafeRunTicks = 0;
+            this.strafeDir = 0;
+            this.strafeTicks = 8 + RNG.nextInt(8);
+            this.pressTicks = 8 + RNG.nextInt(8);
+            return;
+        }
         // 贴脸（1.4 格内）不横移：跟对手身体互推只会原地抖，看着像卡住
         if (dist < 1.4D) {
             this.strafeDir = 0;
