@@ -211,6 +211,7 @@ public class AiConfigScreen extends Screen {
     private FlatButton ttsVoiceButton;
     // ---- 队伍对战（全局页）：参战队伍名单 + 全员混战开关 ----
     private FlatButton duelButton;
+    private ToggleChip teamColorChip;
     private EditBox warTeamsBox;
 
     // ---- 枪械页（只在装了 TaCZ 时出现，所以这些控件允许为 null 但不影响别的页）----
@@ -667,6 +668,13 @@ public class AiConfigScreen extends Screen {
                 this.duelButton.setMessage(duelLabel());
             }
         }).icon(icon(Items.IRON_SWORD)));
+        // 队伍色标：同队 AI 头顶名字按队伍颜色显示（原版计分板队伍实现）
+        this.teamColorChip = content(new ToggleChip(0, 0, 150, CHIP_H, "teamColorTags",
+                icon(Items.LEATHER_HELMET), Component.translatable("aiplayer.gui.war.teamColor"),
+                this.config.teamColorTags, v -> {
+                    this.config.teamColorTags = v;
+                    markDirty();
+                }));
         this.warTeamsBox = contentField(inner + LABEL_W, 0, 200, String.join(", ", this.config.aiWarTeams),
                 Component.translatable("aiplayer.gui.hint.warTeams"), v ->
                         this.config.aiWarTeams = AiPlayerConfig.parseTeams(v), null);
@@ -1537,6 +1545,7 @@ public class AiConfigScreen extends Screen {
         card(320, 84);
         title(326, "aiplayer.gui.section.war");
         put(this.duelButton, inner, row(346));
+        put(this.teamColorChip, inner + 180, row(346));
         label(370, "aiplayer.gui.label.warTeams");
         put(this.warTeamsBox, inner + LABEL_W, row(370));
         this.warTeamsBox.setWidth(Math.max(90, innerW - LABEL_W));

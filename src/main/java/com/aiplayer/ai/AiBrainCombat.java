@@ -183,12 +183,13 @@ class AiBrainCombat extends AiBrainWork {
             return true;
         }
 
-        // 水晶 / 锚这些"摆东西"的打法只对**真玩家**开：AI 之间对枪（混战 / 队伍战）不该
-        // 突然掏黑曜石和重生锚，既不是玩家想看的枪战，也会把场地炸得乱七八糟。
-        boolean realEnemy = enemy instanceof Player && !(enemy instanceof AiPlayer);
+        // 水晶 / 锚这些"摆东西"的打法只针对玩家（含 AI 玩家），打怪不掏这些。
+        // 以前额外要求"必须是真人"，导致 AI 之间决斗时永远看不到水晶、重生锚；
+        // 现在 AI 对手也会用（强度低的会在引爆时机上犯错，但不会完全不用）。
+        boolean pvpTarget = enemy instanceof Player;
 
-        // 水晶 PvP：只对真玩家用 —— 打怪 / 打 AI 不掏水晶，枪和近战就够了。
-        if (this.profile.crystalPvp && realEnemy && dist <= 6.5D
+        // 水晶 PvP：对真人和 AI 对手都会用，枪和近战之外多一套爆炸打法。
+        if (this.profile.crystalPvp && pvpTarget && dist <= 6.5D
                 && CrystalPvpController.hasCrystalKit(this.player)) {
             // 水晶 PvP 前自动把不死图腾塞附手（如果背包里有）
             equipTotemOffhand();
@@ -201,8 +202,8 @@ class AiBrainCombat extends AiBrainWork {
             this.crystal.reset();
         }
 
-        // 锚 PvP：重生锚 + 萤石，主世界引爆（爆炸毁地形，只对真玩家用）
-        if (this.profile.anchorPvp && realEnemy && dist <= 7.0D
+        // 锚 PvP：重生锚 + 萤石，主世界引爆（爆炸毁地形，只对玩家目标用）
+        if (this.profile.anchorPvp && pvpTarget && dist <= 7.0D
                 && AnchorPvpController.hasKit(this.player)) {
             this.combat.clear();
             if (this.anchor.tick(enemy)) {

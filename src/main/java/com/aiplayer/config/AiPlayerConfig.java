@@ -180,6 +180,13 @@ public class AiPlayerConfig {
      */
     public List<String> aiWarTeams = new ArrayList<>();
 
+    /**
+     * 队伍色标：把同队 AI 挂到原版计分板队伍上，头顶名字 / Tab 列表显示队伍颜色。
+     * <p>
+     * 默认开启；关掉后会摘掉本模组创建的队伍归属，名字恢复默认白色。
+     */
+    public boolean teamColorTags = true;
+
     /** 这个队伍是否参战（名单里且名字非空） */
     public boolean teamAtWar(String team) {
         return team != null && !team.isBlank() && aiWarTeams != null && aiWarTeams.contains(team.trim());
@@ -305,6 +312,7 @@ public class AiPlayerConfig {
                 || !json.contains("\"aiGunRange\"")
                 || !json.contains("\"aiDuel\"")
                 || !json.contains("\"aiWarTeams\"")
+                || !json.contains("\"teamColorTags\"")
                 || !json.contains("\"aiLodDistance\"")
                 || !json.contains("\"dualApi\"")
                 || !json.contains("\"chatApiBaseUrl\"")

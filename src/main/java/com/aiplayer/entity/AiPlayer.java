@@ -475,7 +475,11 @@ public class AiPlayer extends ServerPlayer {
     private void executeIntents() {
         AiInput in = this.input;
         if (in.useItem || in.useItemHold) {
-            this.useItemRaycast();
+            // 已经处于“使用中”（吃东西、喝药、拉弓、举盾…）时不能再发右键：
+            // 每 tick 重新触发会把使用动作反复打断重开，看起来就是手一直在抖
+            if (!this.isUsingItem()) {
+                this.useItemRaycast();
+            }
         }
         if (in.releaseUse) {
             this.releaseUsingItemNow();
@@ -584,7 +588,7 @@ public class AiPlayer extends ServerPlayer {
                 }
                 InteractionResult result = this.gameMode.useItemOn(this, this.level(), stack, hand, hit);
                 if (result.consumesAction()) {
-                    this.swing(hand, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
+                    swingOnce(hand);
                     return;
                 }
             }
@@ -597,7 +601,14 @@ public class AiPlayer extends ServerPlayer {
             }
         }
         this.gameMode.useItem(this, this.level(), this.getItemInHand(hand), hand);
-        this.swing(hand, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
+        swingOnce(hand);
+    }
+
+    /** 摆臂：上一次动画还没结束就不再重开，连续使用物品时手臂不会高频抖动 */
+    private void swingOnce(InteractionHand hand) {
+        if (!this.isSwinging()) {
+            this.swing(hand, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
+        }
     }
 
     /**

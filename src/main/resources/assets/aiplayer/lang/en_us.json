@@ -244,6 +244,7 @@
   "aiplayer.gui.section.war": "AI Battle",
   "aiplayer.gui.button.duel": "Free-for-all",
   "aiplayer.gui.label.warTeams": "Teams at war",
+  "aiplayer.gui.war.teamColor": "Team colors",
   "aiplayer.gui.hint.warTeams": "red, blue",
   "aiplayer.gui.hint.warTeamsNote": "Teams in this list treat every other team's AI as an enemy (same team never fights); empty means only the toggle above applies",
   "aiplayer.gui.tab.profile": "Profile",

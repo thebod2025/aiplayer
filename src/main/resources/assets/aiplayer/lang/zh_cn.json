@@ -244,6 +244,7 @@
   "aiplayer.gui.section.war": "AI 对战",
   "aiplayer.gui.button.duel": "AI 混战",
   "aiplayer.gui.label.warTeams": "参战队伍",
+  "aiplayer.gui.war.teamColor": "队伍色标",
   "aiplayer.gui.hint.warTeams": "红队, 蓝队",
   "aiplayer.gui.hint.warTeamsNote": "名单里的队伍会把其他所有队伍的 AI 当成敌人（同队永不打）；留空则只有混战开关生效",
   "aiplayer.gui.tab.profile": "档案",

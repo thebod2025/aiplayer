@@ -525,6 +525,8 @@ public class AiPlayerManager {
     public void tickAll(MinecraftServer server) {
         applyPendingSkins(server);
         restoreOne(server);
+        // 队伍色标：按档案里的队伍给 AI 挂计分板队伍（头顶名字 / Tab 变色），20 tick 同步一次
+        com.aiplayer.team.TeamTagSync.tick(server);
         if (this.byName.isEmpty()) {
             return;
         }

@@ -80,7 +80,8 @@ public class CrystalPvpController {
         }
         AiLevel level = profile.level();
         AiInput in = this.player.input();
-        if (!level.crystalPvp || !profile.crystalPvp || target == null || !target.isAlive()) {
+        // 是否打水晶只看档案开关；强度低不再"完全不会"，而是通过失误率和冷却表现得更笨拙
+        if (!profile.crystalPvp || target == null || !target.isAlive()) {
             reset();
             return false;
         }
